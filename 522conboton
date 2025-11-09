@@ -1,0 +1,198 @@
+#include <SPI.h>
+#include <MFRC522.h>
+
+#define SS_PIN 10          // Pin SS (SDA) del MFRC522 conectado al pin digital 10
+#define RST_PIN 9          // Pin RST del MFRC522 conectado al pin digital 9
+// Pines de LEDs (salidas digitales)
+#define GREEN_LED_PIN 2    // LED verde: señal de acceso permitido o confirmación
+#define RED_LED_PIN   3    // LED rojo: señal de acceso denegado
+#define YELLOW_LED_PIN 4   // LED amarillo: indica modo de acceso permanente activo
+ 
+MFRC522 rfid(SS_PIN, RST_PIN); // Instancia del lector MFRC522 usando los pines definidos
+
+// Indica si el modo de acceso permanente está activo (true) o no (false)
+bool accesoPermitidoPermanente = false;
+
+// UID de la tarjeta que activó el acceso permanente (para permitir que la MISMA lo desactive)
+byte uidAutorizado[4] = {0, 0, 0, 0};
+// Bandera auxiliar para saber si ya almacenamos una tarjeta autorizada
+bool tarjetaAutorizadaLeida = false;
+
+// UIDs de ejemplo:
+// - U1 y U2: tarjetas con acceso permitido (pueden activar/desactivar modo permanente)
+// - U3 y U4: tarjetas con acceso denegado
+byte U1[4] = {0xA4, 0x86, 0x2A, 0x9E};
+byte U2[4] = {0xF7, 0xC5, 0x2C, 0xE5};
+byte U3[4] = {0xC7, 0xAD, 0x0E, 0xE5};
+byte U4[4] = {0x5C, 0x21, 0x16, 0x05};
+
+// Enciende el LED verde (estado de permiso)
+void prenderLEDVERDE(){
+  digitalWrite(GREEN_LED_PIN, HIGH);
+}
+
+// Apaga el LED verde y espera 1 segundo (efecto visual de confirmación)
+void apagarLEDVERDE(){
+  digitalWrite(GREEN_LED_PIN, LOW);
+  delay(1000);
+}
+
+// Enciende el LED rojo (estado de denegación)
+void prenderLEDROJO(){
+  digitalWrite(RED_LED_PIN, HIGH);
+}
+
+// Apaga el LED rojo y espera 1 segundo (efecto visual de confirmación)
+void apagarLEDROJO(){
+  digitalWrite(RED_LED_PIN, LOW);
+  delay(1000);
+}
+
+// Enciende el LED amarillo (indica acceso permanente activo)
+void prenderLEDAMARILLO(){
+  digitalWrite(YELLOW_LED_PIN, HIGH);
+}
+
+// Apaga el LED amarillo (indica que no hay acceso permanente)
+void apagarLEDAMARILLO(){
+  digitalWrite(YELLOW_LED_PIN, LOW);
+}
+
+// Compara dos UIDs de 4 bytes y devuelve true si son idénticos
+bool esUIDIgual(byte *a, byte *b) {
+  for (byte i = 0; i < 4; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
+// Gestiona el flujo de acceso cuando la tarjeta está permitida (U1 o U2)
+// - Si no hay acceso permanente, lo activa y guarda el UID.
+// - Si hay acceso permanente y es la MISMA tarjeta, lo desactiva.
+void accesoPermitido(byte *uid) {
+  // Verificar si el acceso permanente está activo Y si es la MISMA tarjeta que lo activó
+  bool esLaMismaTarjeta = esUIDIgual(uid, uidAutorizado);
+  
+  if (accesoPermitidoPermanente && esLaMismaTarjeta) {
+    // Segunda lectura de la MISMA tarjeta que activó el acceso: desactivar
+    apagarLEDAMARILLO();
+    accesoPermitidoPermanente = false;
+    tarjetaAutorizadaLeida = false;
+    prenderLEDVERDE(); // Confirmación visual de desactivación
+    delay(3000);
+    apagarLEDVERDE();
+    Serial.println(F("Acceso permanente desactivado."));
+  } else if (!accesoPermitidoPermanente) {
+    // No hay acceso permanente activo: activarlo con esta tarjeta
+    prenderLEDVERDE(); // Confirmación visual de activación
+    delay(3000);
+    apagarLEDVERDE();
+    prenderLEDAMARILLO(); // Indica que queda activo el acceso permanente
+    accesoPermitidoPermanente = true;
+    tarjetaAutorizadaLeida = true;
+    // Guardar el UID de la tarjeta autorizada
+    for (byte i = 0; i < 4; i++) {
+      uidAutorizado[i] = uid[i];
+    }
+    Serial.println(F("Acceso permanente activado."));
+  } else {
+    // Hay acceso permanente activo pero es de otra tarjeta
+    Serial.println(F("Acceso permanente ya está activo con otra tarjeta."));
+  }
+}
+
+// Gestiona el flujo cuando la tarjeta es denegada (U3, U4 o desconocida)
+void accesoDenegado() {
+  // Si hay acceso permanente activo, desactivarlo
+  if (accesoPermitidoPermanente) {
+    apagarLEDAMARILLO();
+    accesoPermitidoPermanente = false;
+    tarjetaAutorizadaLeida = false;
+    Serial.println(F("Acceso permanente desactivado por tarjeta denegada."));
+  }
+  prenderLEDROJO();
+  delay(3000);
+  apagarLEDROJO();
+}
+
+// Configuración inicial del sistema: comunicación Serial, SPI, lector RFID y pines de LEDs
+void setup() { 
+  Serial.begin(9600);
+  SPI.begin(); // Inicializa el bus SPI
+  rfid.PCD_Init(); // Inicializa el MFRC522 
+  pinMode(GREEN_LED_PIN, OUTPUT);
+  pinMode(RED_LED_PIN, OUTPUT);
+  pinMode(YELLOW_LED_PIN, OUTPUT);
+
+  Serial.println(F("Este código escanea el NUID de una tarjeta MIFARE Classic."));
+}
+ 
+// Bucle principal: detección, lectura, clasificación de tarjetas y señalización con LEDs
+void loop() {
+
+  // Reinicia el ciclo si no hay una nueva tarjeta presente en el lector. Esto ahorra proceso cuando está inactivo.
+  if ( ! rfid.PICC_IsNewCardPresent())
+    return;
+
+  // Verifica si el NUID ha sido leído
+  if ( ! rfid.PICC_ReadCardSerial())
+    return;
+
+  Serial.print(F("Tipo de PICC: ")); // Tipo de tarjeta detectada
+  MFRC522::PICC_Type piccType = rfid.PICC_GetType(rfid.uid.sak);
+  Serial.println(rfid.PICC_GetTypeName(piccType));
+
+  // Verifica si la tarjeta es del tipo MIFARE Classic
+  if (piccType != MFRC522::PICC_TYPE_MIFARE_MINI &&  
+    piccType != MFRC522::PICC_TYPE_MIFARE_1K &&
+    piccType != MFRC522::PICC_TYPE_MIFARE_4K) {
+    Serial.println(F("Tu tarjeta no es del tipo MIFARE Classic."));
+    return;
+  }
+
+  Serial.println(F("Tarjeta detectada.")); // Confirmación por Serial
+
+  Serial.println(F("El NUID de la tarjeta es:")); // Impresión del UID en HEX y DEC
+  Serial.print(F("En hex: "));
+  printHex(rfid.uid.uidByte, rfid.uid.size);
+  Serial.println();
+  Serial.print(F("En dec: "));
+  printDec(rfid.uid.uidByte, rfid.uid.size);
+  Serial.println();
+
+  // Decisión de acceso según la coincidencia del UID
+  if (esUIDIgual(rfid.uid.uidByte, U1) || esUIDIgual(rfid.uid.uidByte, U2)) {
+    accesoPermitido(rfid.uid.uidByte);
+  } else if (esUIDIgual(rfid.uid.uidByte, U3) || esUIDIgual(rfid.uid.uidByte, U4)) {
+    accesoDenegado();
+  } else {
+    accesoDenegado();
+  }
+
+  // Detiene el PICC
+  rfid.PICC_HaltA(); // Detiene comunicación con la tarjeta
+
+  // Detiene la encriptación en el PCD
+  rfid.PCD_StopCrypto1(); // Detiene la encriptación en el lector
+}
+
+
+/**
+ * Función auxiliar para mostrar un arreglo de bytes en valores hexadecimales por Serial. 
+ */
+void printHex(byte *buffer, byte bufferSize) {
+  for (byte i = 0; i < bufferSize; i++) {
+    Serial.print(buffer[i] < 0x10 ? " 0" : " ");
+    Serial.print(buffer[i], HEX);
+  }
+}
+
+/**
+ * Función auxiliar para mostrar un arreglo de bytes en valores decimales por Serial.
+ */
+void printDec(byte *buffer, byte bufferSize) {
+  for (byte i = 0; i < bufferSize; i++) {
+    Serial.print(' ');
+    Serial.print(buffer[i], DEC);
+  }
+}
